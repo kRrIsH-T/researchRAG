@@ -10,8 +10,10 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # Anthropic
+    # LLM keys — set one or both; Gemini takes priority if both are set
     anthropic_api_key: str = Field("", alias="ANTHROPIC_API_KEY")
+    gemini_api_key: str = Field("", alias="GEMINI_API_KEY")
+    gemini_model: str = Field("gemini-2.5-flash", alias="GEMINI_MODEL")
 
     # Postgres
     postgres_host: str = Field("localhost", alias="POSTGRES_HOST")

@@ -1,4 +1,5 @@
 .env
+.venv/
 __pycache__/
 *.py[cod]
 *.pyo
@@ -17,3 +18,4 @@ htmlcov/
 graphify-out/
 .claude/
 CLAUDE.md
+tests/

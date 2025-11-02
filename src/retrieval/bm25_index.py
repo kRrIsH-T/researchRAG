@@ -16,6 +16,7 @@ class BM25Index:
         self._index: BM25Okapi | None = None
         self._chunk_ids: list[str] = []
         self._corpus_texts: list[str] = []
+        self._arxiv_ids: list[str] = []
 
     def _tokenize(self, text: str) -> list[str]:
         return text.lower().split()
@@ -23,26 +24,37 @@ class BM25Index:
     def build(self, chunks: list[dict]) -> None:
         self._chunk_ids = [c["chunk_id"] for c in chunks]
         self._corpus_texts = [c["text"] for c in chunks]
+        self._arxiv_ids = [c.get("arxiv_id", "") for c in chunks]
         tokenized = [self._tokenize(t) for t in self._corpus_texts]
         self._index = BM25Okapi(tokenized, k1=self._k1, b=self._b)
         logger.info("BM25 index built with %d documents", len(chunks))
 
-    def search(self, query: str, k: int = 20) -> list[dict]:
+    def search(self, query: str, k: int = 20, arxiv_ids: list[str] | None = None) -> list[dict]:
         if not self.is_built():
             return []
         tokens = self._tokenize(query)
         scores = self._index.get_scores(tokens)
+        allowed = set(arxiv_ids) if arxiv_ids else None
         ranked = sorted(
-            zip(self._chunk_ids, scores),
-            key=lambda x: x[1],
+            zip(self._chunk_ids, self._arxiv_ids, scores),
+            key=lambda x: x[2],
             reverse=True,
         )
-        return [{"chunk_id": cid, "score": float(s)} for cid, s in ranked[:k] if s > 0]
+        results = []
+        for cid, aid, s in ranked:
+            if s <= 0:
+                continue
+            if allowed is not None and aid not in allowed:
+                continue
+            results.append({"chunk_id": cid, "arxiv_id": aid, "score": float(s)})
+            if len(results) >= k:
+                break
+        return results
 
     def add_chunks(self, new_chunks: list[dict]) -> None:
         all_chunks = [
-            {"chunk_id": cid, "text": t}
-            for cid, t in zip(self._chunk_ids, self._corpus_texts)
+            {"chunk_id": cid, "text": t, "arxiv_id": aid}
+            for cid, t, aid in zip(self._chunk_ids, self._corpus_texts, self._arxiv_ids)
         ] + new_chunks
         self.build(all_chunks)
 
@@ -54,6 +66,7 @@ class BM25Index:
             "index": self._index,
             "chunk_ids": self._chunk_ids,
             "corpus_texts": self._corpus_texts,
+            "arxiv_ids": self._arxiv_ids,
             "k1": self._k1,
             "b": self._b,
         }
@@ -69,6 +82,7 @@ class BM25Index:
         self._index = state["index"]
         self._chunk_ids = state["chunk_ids"]
         self._corpus_texts = state["corpus_texts"]
+        self._arxiv_ids = state.get("arxiv_ids", [""] * len(state["chunk_ids"]))
         self._k1 = state["k1"]
         self._b = state["b"]
         logger.info("BM25 index loaded from %s (%d docs)", path, len(self._chunk_ids))

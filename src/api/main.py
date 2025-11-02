@@ -31,6 +31,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     _setup_logging()
     from configs.settings import settings
     from src.generation.claude_client import ClaudeClient
+    from src.generation.gemini_client import GeminiClient
     from src.ingestion.embedder import BGEEmbedder
     from src.ingestion.store import PGVectorStore
     from src.retrieval.bm25_index import BM25Index
@@ -51,8 +52,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         logger.info("BM25 index built with %d chunks on startup", len(chunks))
     app.state.bm25_index = bm25
 
-    claude = ClaudeClient(api_key=settings.anthropic_api_key, max_tokens=settings.claude_max_tokens)
-    app.state.claude_client = claude
+    if settings.gemini_api_key:
+        llm = GeminiClient(api_key=settings.gemini_api_key, max_tokens=settings.claude_max_tokens, model=settings.gemini_model)
+        logger.info("Using Gemini (%s)", settings.gemini_model)
+    else:
+        llm = ClaudeClient(api_key=settings.anthropic_api_key, max_tokens=settings.claude_max_tokens)
+        logger.info("Using Claude (%s)", ClaudeClient.MODEL)
+    app.state.claude_client = llm
 
     logger.info("ResearchPal API ready")
     yield
