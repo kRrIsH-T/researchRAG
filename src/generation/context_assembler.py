@@ -32,6 +32,10 @@ def deduplicate_chunks(chunks: list[dict], sim_threshold: float = 0.92) -> list[
 
 
 def order_chunks(chunks: list[dict]) -> list[dict]:
+    # Retrieval order carries relevance information (fusion and optional reranking).
+    # Keep it whenever the retriever supplied explicit ranks.
+    if chunks and all("retrieval_rank" in chunk for chunk in chunks):
+        return sorted(chunks, key=lambda chunk: chunk["retrieval_rank"])
     # Determine the best rank position for each arxiv_id
     paper_best_rank: dict[str, int] = {}
     for rank, chunk in enumerate(chunks):

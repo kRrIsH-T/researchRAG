@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import pickle
+import re
 from pathlib import Path
 
 from rank_bm25 import BM25Okapi
@@ -19,7 +20,16 @@ class BM25Index:
         self._arxiv_ids: list[str] = []
 
     def _tokenize(self, text: str) -> list[str]:
-        return text.lower().split()
+        tokens = re.findall(r"[a-z0-9]+(?:[._-][a-z0-9]+)*", text.lower())
+        normalized = []
+        for token in tokens:
+            token = token.replace("_", "-")
+            if len(token) > 4 and token.endswith("ies"):
+                token = token[:-3] + "y"
+            elif len(token) > 4 and token.endswith("s") and not token.endswith("ss"):
+                token = token[:-1]
+            normalized.append(token)
+        return normalized
 
     def build(self, chunks: list[dict]) -> None:
         self._chunk_ids = [c["chunk_id"] for c in chunks]
@@ -42,7 +52,10 @@ class BM25Index:
         )
         results = []
         for cid, aid, s in ranked:
-            if s <= 0:
+            # rank-bm25 may assign a negative IDF to terms present in most of a
+            # small corpus. A negative score can still represent a lexical hit;
+            # zero is the actual no-match signal.
+            if s == 0:
                 continue
             if allowed is not None and aid not in allowed:
                 continue

@@ -10,7 +10,7 @@ from src.ingestion.chunker import Chunk
 logger = logging.getLogger(__name__)
 
 # BGE asymmetric retrieval: queries need a special prefix; documents do not.
-_QUERY_PREFIX = "Represent this sentence: "
+_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
 
 class BGEEmbedder:
