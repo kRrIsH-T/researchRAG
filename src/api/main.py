@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import logging
 import logging.config
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
 
 import yaml
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from src.api.error_handlers import register_error_handlers
 from src.api.routers import eval, graph, ingest, query
 from src.api.schemas import HealthResponse
+from src.generation.usage import usage_tracker
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +32,12 @@ def _setup_logging() -> None:
 async def lifespan(app: FastAPI) -> AsyncGenerator:
     _setup_logging()
     from configs.settings import settings
-    from src.generation.claude_client import ClaudeClient
-    from src.generation.gemini_client import GeminiClient
+    from src.generation.llm_client import get_llm_client
     from src.ingestion.embedder import BGEEmbedder
     from src.ingestion.store import PGVectorStore
     from src.retrieval.bm25_index import BM25Index
+    from src.retrieval.hybrid import HybridRetriever
+    from src.retrieval.reranker import CrossEncoderReranker
 
     logger.info("Starting ResearchPal API")
 
@@ -52,12 +55,33 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         logger.info("BM25 index built with %d chunks on startup", len(chunks))
     app.state.bm25_index = bm25
 
-    if settings.gemini_api_key:
-        llm = GeminiClient(api_key=settings.gemini_api_key, max_tokens=settings.claude_max_tokens, model=settings.gemini_model)
-        logger.info("Using Gemini (%s)", settings.gemini_model)
-    else:
-        llm = ClaudeClient(api_key=settings.anthropic_api_key, max_tokens=settings.claude_max_tokens)
-        logger.info("Using Claude (%s)", ClaudeClient.MODEL)
+    reranker = None
+    if settings.reranker_enabled:
+        try:
+            reranker = CrossEncoderReranker(
+                settings.reranker_model,
+                weight=settings.reranker_weight,
+                device=settings.embedder_device,
+            )
+        except Exception:
+            logger.exception("Reranker unavailable; continuing with fused BM25+dense ranking")
+    app.state.retriever = HybridRetriever(
+        db,
+        embedder,
+        bm25,
+        k_constant=settings.rrf_k_constant,
+        bm25_weight=settings.bm25_weight,
+        dense_weight=settings.dense_weight,
+        confidence_threshold=settings.confidence_threshold,
+        candidate_multiplier=settings.retrieval_candidate_multiplier,
+        query_expansion_enabled=settings.query_expansion_enabled,
+        reranker=reranker,
+        neighbor_window=settings.neighbor_window,
+        cache_ttl_seconds=settings.retrieval_cache_ttl_seconds,
+    )
+
+    llm = get_llm_client(max_tokens=settings.claude_max_tokens)
+    logger.info("Configured LLM providers: %s", ", ".join(llm.health()))
     app.state.claude_client = llm
 
     logger.info("ResearchPal API ready")
@@ -76,6 +100,7 @@ def create_app() -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    register_error_handlers(app)
 
     app.add_middleware(
         CORSMiddleware,
@@ -93,12 +118,15 @@ def create_app() -> FastAPI:
 
     @app.get("/healthz", response_model=HealthResponse, tags=["health"])
     async def health() -> HealthResponse:
-        db: "PGVectorStore" = app.state.db
-        bm25: "BM25Index" = app.state.bm25_index
+        db = app.state.db
+        bm25 = app.state.bm25_index
         return HealthResponse(
             status="ok",
             bm25_built=bm25.is_built(),
             db_connected=db._conn is not None and not db._conn.closed,
+            providers=app.state.claude_client.health(),
+            retrieval=app.state.retriever.stats(),
+            llm_usage=usage_tracker.snapshot(),
         )
 
     return app
