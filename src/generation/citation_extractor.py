@@ -4,7 +4,8 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
-_CITE_PATTERN = re.compile(r"\[CITE:([a-f0-9]{32})\]")
+_CITE_BLOCK_PATTERN = re.compile(r"\[CITE:([^\]]+)\]")
+_CHUNK_ID_PATTERN = re.compile(r"[a-f0-9]{32}")
 
 
 @dataclass
@@ -20,11 +21,12 @@ class Citation:
 def extract_cited_chunk_ids(response_text: str) -> list[str]:
     seen: set[str] = set()
     ordered: list[str] = []
-    for match in _CITE_PATTERN.finditer(response_text):
-        cid = match.group(1)
-        if cid not in seen:
-            seen.add(cid)
-            ordered.append(cid)
+    for block in _CITE_BLOCK_PATTERN.finditer(response_text):
+        for match in _CHUNK_ID_PATTERN.finditer(block.group(1)):
+            cid = match.group(0)
+            if cid not in seen:
+                seen.add(cid)
+                ordered.append(cid)
     return ordered
 
 

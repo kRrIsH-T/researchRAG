@@ -1,70 +1,79 @@
 from __future__ import annotations
 
-import logging
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query
+from starlette.concurrency import run_in_threadpool
 
-from src.api.dependencies import get_bm25, get_claude, get_db, get_embedder
+from eval.generation_eval import GenerationObservation
+from eval.reporter import run_full_eval
+from src.api.dependencies import get_claude, get_embedder, get_retriever
 from src.api.schemas import EvalResponse
-from src.generation.claude_client import ClaudeClient
+from src.generation.context_assembler import assemble_context
+from src.generation.prompt_builder import SYSTEM_PROMPT, build_messages
+from src.generation.resilience import ResilientLLMClient
 from src.ingestion.embedder import BGEEmbedder
-from src.ingestion.store import PGVectorStore
-from src.retrieval.bm25_index import BM25Index
+from src.retrieval.hybrid import HybridRetriever
 
-logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/eval", tags=["eval"])
+
+
+def _evaluate(
+    path: Path,
+    output_path: Path | None,
+    retriever: HybridRetriever,
+    embedder: BGEEmbedder,
+    llm: ResilientLLMClient,
+) -> dict:
+    def retrieve_fn(question: str, paper_ids: list[str]) -> list[str]:
+        result = retriever.retrieve(question, paper_ids or None, 10)
+        return [row["chunk_id"] for row in result.chunks]
+
+    def generate_fn(question: str, paper_ids: list[str]) -> GenerationObservation:
+        started = time.perf_counter()
+        retrieval = retriever.retrieve(question, paper_ids or None, 10)
+        chunks, context = assemble_context(retrieval.chunks)
+        answer = llm.generate(build_messages(question, context), system=SYSTEM_PROMPT)
+        usage = llm.last_usage
+        return GenerationObservation(
+            answer=answer,
+            chunks=chunks,
+            latency_seconds=time.perf_counter() - started,
+            input_tokens=usage.input_tokens if usage else 0,
+            output_tokens=usage.output_tokens if usage else 0,
+            cost_usd=usage.cost_usd if usage else 0.0,
+            usage_available=usage is not None,
+            cost_available=usage.cost_available if usage else False,
+        )
+
+    def semantic_similarity(left: str, right: str) -> float:
+        vectors = embedder.embed_documents([left, right])
+        return max(0.0, min(1.0, sum(a * b for a, b in zip(*vectors))))
+
+    return run_full_eval(
+        path,
+        retrieve_fn,
+        generate_fn,
+        semantic_similarity_fn=semantic_similarity,
+        output_path=output_path,
+    )
 
 
 @router.get("", response_model=EvalResponse)
 async def run_eval(
     eval_path: str = Query(default="data/eval/eval_set.jsonl"),
-    db: PGVectorStore = Depends(get_db),
+    output_path: str | None = Query(default="data/eval/latest_api_eval.json"),
+    retriever: HybridRetriever = Depends(get_retriever),
     embedder: BGEEmbedder = Depends(get_embedder),
-    bm25: BM25Index = Depends(get_bm25),
-    claude: ClaudeClient = Depends(get_claude),
+    llm: ResilientLLMClient = Depends(get_claude),
 ) -> EvalResponse:
-    from configs.settings import settings
-    from eval.loader import load_eval_set
-    from eval.reporter import run_full_eval
-    from src.generation.context_assembler import assemble_context
-    from src.generation.prompt_builder import SYSTEM_PROMPT, build_messages
-    from src.retrieval.confidence import gate_by_confidence, normalise_scores
-    from src.retrieval.dense_search import DenseSearcher
-    from src.retrieval.dynamic_k import select_k
-    from src.retrieval.fusion import merge_results
-
-    path = Path(eval_path)
-
-    dense = DenseSearcher(db, embedder)
-
-    def retrieve_fn(question: str, paper_ids: list[str]) -> list[str]:
-        k = select_k(question)
-        bm25_results = bm25.search(question, k=k)
-        if bm25_results:
-            enriched = {c["chunk_id"]: c for c in db.get_chunks_by_ids([r["chunk_id"] for r in bm25_results])}
-            for r in bm25_results:
-                r.update(enriched.get(r["chunk_id"], {}))
-        dense_results = dense.search(question, k=k, arxiv_ids=paper_ids or None)
-        fused = merge_results(bm25_results, dense_results)
-        normalise_scores(fused)
-        gated = gate_by_confidence(fused, threshold=settings.confidence_threshold)
-        return [r["chunk_id"] for r in gated]
-
-    def generate_fn(question: str, paper_ids: list[str]) -> tuple[str, str]:
-        chunk_ids = retrieve_fn(question, paper_ids)
-        chunks = db.get_chunks_by_ids(chunk_ids)
-        final, context_str = assemble_context(chunks)
-        messages = build_messages(question, context_str)
-        answer = claude.generate(messages, system=SYSTEM_PROMPT)
-        return answer, context_str
-
-    metrics = run_full_eval(path, retrieve_fn, generate_fn, claude)
-
-    return EvalResponse(
-        hit_rate=metrics.get("hit_rate", {}),
-        mrr=metrics.get("mrr", 0.0),
-        mean_faithfulness=metrics.get("mean_faithfulness", 0.0),
-        mean_relevance=metrics.get("mean_relevance", 0.0),
-        n_records=metrics.get("n_records", 0),
+    report = await run_in_threadpool(
+        _evaluate,
+        Path(eval_path),
+        Path(output_path) if output_path else None,
+        retriever,
+        embedder,
+        llm,
     )
+    return EvalResponse(**report)
