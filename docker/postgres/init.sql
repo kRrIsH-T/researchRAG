@@ -63,3 +63,25 @@ SELECT
     p.published
 FROM chunks c
 JOIN papers p USING (arxiv_id);
+
+-- Durable background job state and human feedback for evaluation/learning loops.
+CREATE TABLE IF NOT EXISTS ingestion_jobs (
+    job_id          UUID PRIMARY KEY,
+    status          VARCHAR(20) NOT NULL,
+    requested_ids   TEXT[] NOT NULL DEFAULT '{}',
+    completed_ids   TEXT[] NOT NULL DEFAULT '{}',
+    skipped_ids     TEXT[] NOT NULL DEFAULT '{}',
+    failures        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS query_feedback (
+    feedback_id     UUID PRIMARY KEY,
+    query           TEXT NOT NULL,
+    answer          TEXT NOT NULL,
+    rating          SMALLINT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    paper_ids       TEXT[] NOT NULL DEFAULT '{}',
+    notes           TEXT,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

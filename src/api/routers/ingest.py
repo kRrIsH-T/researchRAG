@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends
 
@@ -18,6 +19,7 @@ router = APIRouter(prefix="/ingest", tags=["ingestion"])
 
 
 def _run_ingestion(
+    job_id: str,
     arxiv_ids: list[str],
     force: bool,
     db: PGVectorStore,
@@ -30,6 +32,8 @@ def _run_ingestion(
     parser = PDFParser(processed_dir=settings.data_processed_dir)
     chunker = RecursiveChunker()
 
+    db.update_ingestion_job(job_id, status="running")
+    failures = 0
     for aid in arxiv_ids:
         try:
             if db.paper_exists(aid) and not force:
@@ -45,9 +49,14 @@ def _run_ingestion(
             db.upsert_embeddings(chunk_vectors)
             # Rebuild BM25 with new chunks
             bm25.add_chunks([{"chunk_id": c.chunk_id, "text": c.text, "arxiv_id": c.arxiv_id, "chunk_index": c.chunk_index} for c in chunks])
+            db.update_ingestion_job(job_id, completed_id=aid)
             logger.info("Ingested: %s", aid)
         except Exception as exc:
+            failures += 1
+            db.update_ingestion_job(job_id, failed_id=aid, error=str(exc))
             logger.error("Ingestion failed for %s: %s", aid, exc)
+    final_status = "failed" if failures == len(arxiv_ids) else "partial" if failures else "completed"
+    db.update_ingestion_job(job_id, status=final_status)
 
 
 @router.post("", response_model=IngestResponse, status_code=202)
@@ -66,15 +75,20 @@ async def ingest_papers(
         else:
             ingested.append(aid)
 
+    job_id = str(uuid.uuid4())
+    db.create_ingestion_job(job_id, request.arxiv_ids, skipped)
     if ingested:
         background_tasks.add_task(
             _run_ingestion,
+            job_id,
             ingested,
             request.force_reindex,
             db,
             embedder,
             bm25,
         )
+    else:
+        db.update_ingestion_job(job_id, status="completed")
 
     total = len(request.arxiv_ids)
     return IngestResponse(
@@ -82,4 +96,19 @@ async def ingest_papers(
         skipped=skipped,
         failed=failed,
         message=f"Queued {len(ingested)}/{total} papers for ingestion; {len(skipped)} skipped.",
+        job_id=job_id,
+        status="queued" if ingested else "completed",
     )
+
+
+@router.get("/jobs/{job_id}")
+async def ingestion_job(
+    job_id: str,
+    db: PGVectorStore = Depends(get_db),
+) -> dict:
+    from fastapi import HTTPException
+
+    job = db.get_ingestion_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Ingestion job not found")
+    return job
