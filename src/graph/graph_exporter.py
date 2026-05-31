@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from pyvis.network import Network
@@ -38,7 +39,7 @@ def export_to_html(
     g = sub.get_graph()
 
     net = Network(height=height, width="100%", bgcolor=bgcolor, font_color="#ffffff", directed=True)
-    net.set_options(str(get_physics_options()).replace("'", '"'))
+    net.set_options(json.dumps(get_physics_options()))
 
     # Assign colors per paper
     paper_set = set()
@@ -64,7 +65,7 @@ def export_to_html(
             title=f"weight: {edata.get('weight', 1)}",
         )
 
-    html = net.generate_html(name=f"graph_{arxiv_id}")
+    html = net.generate_html(name=f"graph_{arxiv_id}.html")
 
     if output_path:
         Path(output_path).write_text(html, encoding="utf-8")
@@ -87,7 +88,7 @@ def export_graph_to_html(
     g = kg.get_graph()
 
     net = Network(height=height, width="100%", bgcolor=bgcolor, font_color="#ffffff", directed=True)
-    net.set_options(str(get_physics_options()).replace("'", '"'))
+    net.set_options(json.dumps(get_physics_options()))
 
     paper_set = set()
     for _, data in g.nodes(data=True):

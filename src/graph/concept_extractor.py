@@ -6,7 +6,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from src.generation.claude_client import ClaudeClient
+from src.generation.resilience import LLMClient
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +99,7 @@ def _salvage_triples(raw: str) -> dict:
     return result
 
 
-def _batch_call_extract(chunks_batch: list[dict], claude_client: "ClaudeClient") -> dict:
+def _batch_call_extract(chunks_batch: list[dict], claude_client: LLMClient) -> dict:
     """Send a single LLM request for a batch of chunks.
     Returns a dict mapping chunk_id -> list[triple-dicts].
     """
@@ -152,7 +152,7 @@ class Triple:
 def extract_triples_from_paper(
     arxiv_id: str,
     chunks: list[dict],
-    claude_client: "ClaudeClient",
+    claude_client: LLMClient,
     max_chunks: int = 20,
     batch_size: int = 5,
     reps_per_batch: int = 3,

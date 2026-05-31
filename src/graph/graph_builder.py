@@ -31,7 +31,7 @@ class KnowledgeGraph:
                     chunk_ids=[t.chunk_id],
                 )
 
-    def get_subgraph(self, arxiv_id: str) -> "KnowledgeGraph":
+    def get_subgraph(self, arxiv_id: str) -> KnowledgeGraph:
         nodes = [
             n for n, data in self._graph.nodes(data=True)
             if arxiv_id in data.get("papers", set())

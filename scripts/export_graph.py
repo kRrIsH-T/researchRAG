@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from configs.settings import settings
-from src.generation.claude_client import ClaudeClient
+from src.generation.llm_client import get_llm_client
 from src.graph.concept_extractor import extract_triples_from_paper
 from src.graph.graph_builder import KnowledgeGraph
 from src.graph.graph_exporter import export_to_html
@@ -31,7 +31,7 @@ def main() -> None:
 
     store = PGVectorStore(dsn=settings.postgres_dsn)
     store.connect()
-    claude = ClaudeClient(api_key=settings.anthropic_api_key)
+    llm = get_llm_client(max_tokens=settings.claude_max_tokens)
 
     try:
         if not store.paper_exists(args.paper):
@@ -39,12 +39,12 @@ def main() -> None:
             sys.exit(1)
 
         chunks = store.get_all_chunks(arxiv_id=args.paper)
-        triples = extract_triples_from_paper(args.paper, chunks, claude)
+        triples = extract_triples_from_paper(args.paper, chunks, llm)
         kg = KnowledgeGraph()
         kg.add_triples(triples)
 
         out_path = args.output or Path(f"graph_{args.paper.replace('/', '_')}.html")
-        html = export_to_html(kg, args.paper, output_path=out_path)
+        export_to_html(kg, args.paper, output_path=out_path)
         logger.info("Graph exported: %s (%d nodes, %d edges)", out_path, kg.node_count(), kg.edge_count())
     finally:
         store.close()
